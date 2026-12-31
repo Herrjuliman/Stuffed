@@ -502,6 +502,9 @@ fn numbers_read_like_explorer() {
     assert_eq!(ui::size(1536 * 1024 * 1024), "1.50 GB");
     assert_eq!(ui::size(1023 * 1024 * 1024), "1.00 GB");
     assert_eq!(ui::size(500 * 1024 * 1024), "500 MB");
+    assert_eq!(ui::size(161_279_000_000 * 1049 / 1000), "157.6 GB");
+    assert_eq!(ui::size(237 << 30), "237.0 GB");
+    assert_eq!(ui::size(8 << 30), "8.00 GB");
     assert_eq!(ui::count(1234567), "1,234,567");
     assert_eq!(ui::count(12), "12");
 }
@@ -590,6 +593,8 @@ mod on_windows {
         ] {
             assert!(p.get(n).is_some_and(Path::is_dir), "{n}");
         }
+        let (decimal, thousand) = win::number_marks();
+        assert!(!decimal.is_alphanumeric() && Some(decimal) != thousand);
         let me = std::env::current_exe().unwrap();
         let me = me.file_name().unwrap().to_string_lossy().to_uppercase();
         assert_eq!(win::is_running(&me), Some(true));

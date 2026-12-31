@@ -16,8 +16,6 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-const MAX_FILES_LISTED: usize = 200;
-
 pub fn run() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -37,10 +35,23 @@ pub fn run() -> eframe::Result {
         "Stuffed",
         options,
         Box::new(|cc| {
-            style(&cc.egui_ctx);
+            if !style(&cc.egui_ctx) {
+                return Err("The fonts that come with Windows are missing.".into());
+            }
             Ok(Box::new(App::new()))
         }),
     )
+}
+
+/// The marks this PC uses in numbers: before the decimals, and between thousands.
+fn marks() -> (char, Option<char>) {
+    #[cfg(all(windows, not(test)))]
+    {
+        static MARKS: std::sync::OnceLock<(char, Option<char>)> = std::sync::OnceLock::new();
+        *MARKS.get_or_init(crate::win::number_marks)
+    }
+    #[cfg(not(all(windows, not(test))))]
+    ('.', Some(','))
 }
 
 /// Same units as Windows Explorer.
@@ -52,12 +63,15 @@ pub fn size(bytes: u64) -> String {
         n /= 1024.0;
         u += 1;
     }
-    match (u, n) {
-        (0, _) => format!("{bytes} bytes"),
-        (_, n) if n >= 99.95 => format!("{n:.0} {}", UNITS[u]),
-        (_, n) if n >= 9.995 => format!("{n:.1} {}", UNITS[u]),
-        _ => format!("{n:.2} {}", UNITS[u]),
-    }
+    let decimals = match n {
+        _ if u == 0 => 0,
+        n if n < 9.995 => 2,
+        // From GB on, the first decimal is still a lot of space.
+        n if n < 99.95 || u >= 3 => 1,
+        _ => 0,
+    };
+    let number = format!("{n:.decimals$}").replace('.', &marks().0.to_string());
+    format!("{number} {}", UNITS[u])
 }
 
 pub fn count(n: u64) -> String {
@@ -65,7 +79,7 @@ pub fn count(n: u64) -> String {
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
         if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
+            out.extend(marks().1);
         }
         out.push(c);
     }
@@ -198,12 +212,16 @@ enum Ask {
     Forever,
 }
 
+struct Scan {
+    progress: Arc<Progress>,
+    answer: mpsc::Receiver<Option<Found>>,
+    thread: Option<JoinHandle<()>>,
+}
+
 enum Job {
     None,
     Scan {
-        progress: Arc<Progress>,
-        answer: mpsc::Receiver<Option<Found>>,
-        thread: Option<JoinHandle<()>>,
+        scan: Scan,
         disk: usize,
     },
     Delete {
@@ -246,6 +264,9 @@ struct App {
     disks: Vec<Disk>,
     job: Job,
     view: Option<View>,
+    /// A quiet scan after deleting. The old list stays in use until it is done.
+    refresh: Option<Scan>,
+    search: String,
     tab: Tab,
     asking: Ask,
     closing: Option<Closing>,
@@ -257,9 +278,9 @@ struct App {
 }
 
 fn list_files(tree: &Tree, book: &Book, places: &Places) -> Vec<FileRow> {
-    tree.big
+    let mut files: Vec<_> = tree
+        .big
         .iter()
-        .take(MAX_FILES_LISTED)
         .map(|f| {
             let path = tree.file_path(f);
             let rule = book.explain(&path);
@@ -283,7 +304,10 @@ fn list_files(tree: &Tree, book: &Book, places: &Places) -> Vec<FileRow> {
                 can_delete,
             }
         })
-        .collect()
+        .collect();
+    // What can be picked comes first. Both halves stay sorted by size.
+    files.sort_by_key(|f| !f.can_delete);
+    files
 }
 
 fn rows_of(tree: &Tree, folder: u32, book: &Book) -> Vec<Row> {
@@ -377,6 +401,48 @@ impl View {
             .retain(|f| !f.item.path.ancestors().any(|a| gone.contains(a)));
         self.outdated |= !gone.is_empty();
     }
+
+    /// Swaps in a new scan, but stays in the same folder with the same things picked.
+    /// Whatever is new starts out unpicked.
+    fn renew(&mut self, mut found: Found, book: &Book) {
+        // One of the person's own files only counts as the same if it didn't change.
+        let stamp = |i: &Item| match i.target {
+            Target::OwnFile { len, modified } => Some((len, modified)),
+            Target::Junk { .. } => None,
+        };
+        let old = &self.found;
+        let ticked: std::collections::HashMap<_, _> = old
+            .groups
+            .iter()
+            .flat_map(|g| &g.items)
+            .chain(old.files.iter().map(|f| &f.item))
+            .filter(|i| i.ticked)
+            .map(|i| (i.path.clone(), stamp(i)))
+            .collect();
+        let junk = found.groups.iter_mut().flat_map(|g| &mut g.items);
+        for i in junk.chain(found.files.iter_mut().map(|f| &mut f.item)) {
+            i.ticked = ticked.get(&i.path) == Some(&stamp(i));
+        }
+
+        let mut names = Vec::new();
+        let mut at = self.folder;
+        while at != 0 {
+            let dir = &old.tree.dirs[at as usize];
+            names.push(&dir.name);
+            at = dir.parent;
+        }
+        for name in names.iter().rev() {
+            let dirs = &found.tree.dirs;
+            let same = |k: &&u32| dirs[**k as usize].name == **name;
+            match dirs[at as usize].kids.iter().find(same) {
+                Some(k) => at = *k,
+                None => break, // Gone now, so stay in the folder it was in.
+            }
+        }
+        self.found = found;
+        self.outdated = false;
+        self.open(at, book);
+    }
 }
 
 impl App {
@@ -398,6 +464,8 @@ impl App {
             disks,
             job: Job::None,
             view: None,
+            refresh: None,
+            search: String::new(),
             tab: Tab::Clean,
             asking: Ask::No,
             closing: None,
@@ -409,16 +477,23 @@ impl App {
     }
 
     fn start_scan(&mut self, disk: usize) {
+        self.stop_refresh();
         self.view = None;
         self.report = None;
         self.trouble = None;
         self.asking = Ask::No;
         self.tab = Tab::Clean;
+        self.search.clear();
+        self.closing = Closing::new(self.open_apps(&self.disks[disk].root));
+        let scan = self.scan(disk);
+        self.job = Job::Scan { scan, disk };
+    }
+
+    fn scan(&self, disk: usize) -> Scan {
         let progress = Arc::new(Progress::default());
         let (tx, answer) = mpsc::channel();
         let (p, places, pc) = (progress.clone(), self.places.clone(), self.pc.clone());
         let root = self.disks[disk].root.clone();
-        self.closing = Closing::new(self.open_apps(&root));
         let thread = std::thread::spawn(move || {
             crate::be_polite();
             let found = scan::scan(&root, &p).and_then(|tree| {
@@ -433,14 +508,45 @@ impl App {
             });
             let _ = tx.send(found);
         });
-        self.job = Job::Scan {
+        Scan {
             progress,
             answer,
             thread: Some(thread),
-            disk,
-        };
+        }
     }
 
+    fn start_refresh(&mut self) {
+        self.stop_refresh();
+        if let Some(disk) = self.view.as_ref().map(|v| v.found.disk) {
+            self.refresh = Some(self.scan(disk));
+        }
+    }
+
+    fn stop_refresh(&mut self) {
+        if let Some(s) = self.refresh.take() {
+            s.progress.stop.store(true, Relaxed);
+        }
+    }
+
+    fn check_refresh(&mut self, ctx: &egui::Context) {
+        let Some(s) = &self.refresh else { return };
+        ctx.request_repaint_after(Duration::from_millis(250));
+        // What a question is about must not change while it is on screen.
+        if self.asking != Ask::No || !matches!(self.job, Job::None) {
+            return;
+        }
+        let found = match s.answer.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => None,
+            Ok(found) => found,
+        };
+        self.refresh = None;
+        if let (Some(found), Some(v)) = (found, &mut self.view) {
+            v.renew(found, &Book::new(&self.places));
+            self.disks = disks_keeping(std::mem::take(&mut self.disks));
+            self.recheck_running();
+        }
+    }
     /// Apps that are open and keep their junk locked on this drive.
     fn open_apps(&self, root: &Path) -> Vec<&'static str> {
         let mut apps = Vec::new();
@@ -491,6 +597,7 @@ impl App {
         if picked.is_empty() {
             return;
         }
+        self.stop_refresh();
         let done = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let total = picked.len();
@@ -519,7 +626,7 @@ impl App {
         const CRASHED: &str = "Something went wrong and Stuffed stopped. Please scan again.";
         match &self.job {
             Job::None => return,
-            Job::Scan { answer, .. } => match answer.try_recv() {
+            Job::Scan { scan, .. } => match scan.answer.try_recv() {
                 Err(Empty) => {}
                 Ok(None) => self.job = Job::None,
                 Ok(Some(found)) => {
@@ -548,6 +655,9 @@ impl App {
                     self.report = Some(report);
                     self.disks = disks_keeping(std::mem::take(&mut self.disks));
                     self.recheck_running();
+                    if self.view.as_ref().is_some_and(|v| v.outdated) {
+                        self.start_refresh();
+                    }
                 }
                 Err(Disconnected) => {
                     // We can't be sure what was moved, so don't show an old list.
@@ -612,14 +722,13 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.stop_refresh();
         // Finish the item in hand and stop there, never halfway through one.
         let thread = match &mut self.job {
             Job::None => None,
-            Job::Scan {
-                progress, thread, ..
-            } => {
-                progress.stop.store(true, Relaxed);
-                thread.take()
+            Job::Scan { scan, .. } => {
+                scan.progress.stop.store(true, Relaxed);
+                scan.thread.take()
             }
             Job::Delete { stop, thread, .. } => {
                 stop.store(true, Relaxed);
@@ -636,6 +745,7 @@ impl App {
     fn screens(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.check_job(&ctx);
+        self.check_refresh(&ctx);
         self.keep_fresh(&ctx);
         if self.view.is_some() {
             self.header(ui);
@@ -729,9 +839,10 @@ impl App {
     }
 
     fn scanning(&self, ui: &mut Ui) {
-        let Job::Scan { progress, disk, .. } = &self.job else {
+        let Job::Scan { scan, disk } = &self.job else {
             return;
         };
+        let progress = &scan.progress;
         let d = &self.disks[*disk];
         let used = d.total.saturating_sub(d.free).max(1);
         let seen = progress.bytes.load(Relaxed);
@@ -769,6 +880,9 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&d.name).font(bold(24.0)));
                     ui.label(soft(d.room()));
+                    if self.refresh.is_some() {
+                        ui.label(RichText::new("Updating…").color(BLUE));
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Scan again").clicked() {
                             rescan = Some(v.found.disk);
@@ -873,13 +987,38 @@ impl App {
         ui.label(soft(
             "Pick your own files if you don't need them. The locked ones belong to Windows or an app.",
         ));
+        ui.horizontal(|ui| {
+            let clear = 96.0 + ui.spacing().item_spacing.x;
+            let room = if self.search.is_empty() { 0.0 } else { clear };
+            ui.add(
+                egui::TextEdit::singleline(&mut self.search)
+                    .hint_text("Search by name or folder")
+                    .margin(Margin::symmetric(12, 8))
+                    .desired_width(ui.available_width() - room),
+            );
+            if !self.search.is_empty() && plain(ui, "Clear") {
+                self.search.clear();
+            }
+        });
+        let words = self.search.to_lowercase();
+        let hits: Vec<usize> = (0..v.found.files.len())
+            .filter(|i| {
+                let path = shown(&v.found.files[*i].item.path).to_lowercase();
+                words.split_whitespace().all(|w| path.contains(w))
+            })
+            .collect();
+        if hits.is_empty() {
+            ui.add_space(8.0);
+            ui.label("No big file matches that.");
+        }
         ui.spacing_mut().item_spacing.y = 2.0;
         ScrollArea::vertical()
-            .id_salt("files")
+            // A new search starts at the top.
+            .id_salt(("files", &self.search))
             .auto_shrink(false)
-            .show_rows(ui, FILE_ROW, v.found.files.len(), |ui, range| {
-                for f in &mut v.found.files[range] {
-                    file_row(ui, f, &mut show);
+            .show_rows(ui, FILE_ROW, hits.len(), |ui, range| {
+                for i in &hits[range] {
+                    file_row(ui, &mut v.found.files[*i], &mut show);
                 }
             });
         reveal(show);
@@ -919,7 +1058,7 @@ impl App {
                 count(here.files)
             )));
         });
-        if v.outdated {
+        if v.outdated && self.refresh.is_none() {
             ui.label(
                 RichText::new("Sizes are from before you deleted. Scan again to update them.")
                     .small()
@@ -1590,7 +1729,7 @@ mod tests {
                 free: 1 << 36,
             }];
             let ctx = egui::Context::default();
-            style(&ctx);
+            assert!(style(&ctx));
             let mut w = Self {
                 app: App::with(Places::pretend(&root), pc.clone(), disks),
                 ctx,
@@ -1629,6 +1768,28 @@ mod tests {
             }
             self.frame(vec![]);
             self.frame(vec![]);
+        }
+
+        fn wait_for_refresh(&mut self) {
+            self.wait();
+            while self.app.refresh.is_some() {
+                std::thread::sleep(Duration::from_millis(5));
+                self.frame(vec![]);
+            }
+            self.frame(vec![]);
+            self.frame(vec![]);
+        }
+
+        fn write(&mut self, text: &str) {
+            self.frame(vec![egui::Event::Text(text.into())]);
+            self.frame(vec![]);
+            self.frame(vec![]);
+        }
+
+        fn add_file(&self, p: &str, len: u64) {
+            std::fs::File::create(self.root.join(p))
+                .and_then(|f| f.set_len(len))
+                .unwrap();
         }
 
         fn find(&self, text: &str) -> Rect {
@@ -1727,7 +1888,7 @@ mod tests {
             w.click_at(one + vec2(0.0, edge));
         }
         w.click("Biggest files");
-        let gap = w.find("holiday.mp4").top() - w.find("big.dll").top();
+        let gap = w.find("big.dll").top() - w.find("holiday.mp4").top();
         assert!((gap - FILE_ROW - 2.0).abs() < 3.0, "{gap}");
     }
 
@@ -1892,6 +2053,90 @@ mod tests {
         assert_eq!(w.pc.binned.load(Relaxed), 0);
         w.click("Done");
         assert!(w.sees("Nothing picked"));
+    }
+
+    #[test]
+    fn what_can_be_picked_comes_first() {
+        let mut w = Window::new("order");
+        w.click("Biggest files");
+        // The locked one is bigger, but still comes last.
+        assert!(w.find("holiday.mp4").top() < w.find("big.dll").top());
+    }
+
+    #[test]
+    fn search_finds_names_and_folders() {
+        let mut w = Window::new("search");
+        w.click("Biggest files");
+        w.click("Search by name or folder");
+        w.write("HOLI");
+        assert!(w.sees("holiday.mp4") && !w.sees("big.dll"));
+        // The row that is on screen is the one that gets picked.
+        w.click("holiday.mp4");
+        assert_eq!(w.picked(), ["holiday.mp4", "one", "three", "two"]);
+        w.click("Clear");
+        assert!(w.sees("holiday.mp4") && w.sees("big.dll"));
+        w.click("Search by name or folder");
+        w.write("dll windows");
+        assert!(!w.sees("holiday.mp4") && w.sees("big.dll"));
+        w.write(" nope");
+        assert!(w.sees("No big file matches that.") && !w.sees("big.dll"));
+        assert_eq!(w.picked().len(), 4, "searching unpicks nothing");
+    }
+
+    #[test]
+    fn everything_updates_by_itself_after_deleting() {
+        let mut w = Window::new("refresh");
+        w.add_file("Users/Sam/Videos/new.mp4", scan::BIG + 5);
+        w.add_file(&format!("{CACHE}/fresh"), 9000);
+        w.click("2 items");
+        w.click("two"); // Stays.
+        w.click("What's using space");
+        w.click("Users");
+        w.click("Sam");
+        w.click("Delete");
+        w.click("Move to Recycle Bin");
+        w.wait_for_refresh();
+        w.click("Done");
+        // Still in the same folder, with the new sizes.
+        assert_eq!(w.app.view.as_ref().unwrap().folder, {
+            let dirs = &w.app.view.as_ref().unwrap().found.tree.dirs;
+            dirs.iter().position(|d| d.name == "Sam").unwrap() as u32
+        });
+        assert!(w.sees("Videos") && !w.sees("Scan again to update"));
+        assert!(w.sees("40.0 MB in 4 files"));
+        assert!(w.picked().is_empty(), "what is new is not picked");
+        w.click("Biggest files");
+        w.click("new.mp4");
+        w.click("Clean up");
+        assert!(w.sees("fresh") && w.sees("two") && !w.sees("one"));
+        w.click("two");
+        assert_eq!(w.picked(), ["new.mp4", "two"]);
+
+        // Picks stay, except for an own file that is not the same anymore.
+        w.app.start_refresh();
+        w.wait_for_refresh();
+        assert_eq!(w.picked(), ["new.mp4", "two"]);
+        w.add_file("Users/Sam/Videos/new.mp4", scan::BIG + 6);
+        w.app.start_refresh();
+        w.wait_for_refresh();
+        assert_eq!(w.picked(), ["two"]);
+    }
+
+    #[test]
+    fn an_update_never_changes_an_open_question() {
+        let mut w = Window::new("hold");
+        w.add_file(&format!("{CACHE}/fresh"), 9000);
+        w.app.start_refresh();
+        w.click("Delete");
+        std::thread::sleep(Duration::from_millis(300));
+        for _ in 0..5 {
+            w.frame(vec![]);
+        }
+        assert!(w.app.refresh.is_some() && w.sees("Move to Recycle Bin"));
+        w.click("Cancel");
+        w.wait_for_refresh();
+        assert!(w.sees("3 items"));
+        assert_eq!(w.picked().len(), 3);
     }
 
     #[test]

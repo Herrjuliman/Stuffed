@@ -39,6 +39,22 @@ pub fn known_folder(id: &GUID) -> Option<PathBuf> {
     }
 }
 
+/// The decimal mark and the thousands mark from the person's region settings.
+pub fn number_marks() -> (char, Option<char>) {
+    use windows_sys::Win32::Globalization::*;
+    let ask = |what: u32| {
+        let mut out = [0u16; 8];
+        // SAFETY: the buffer is as long as we say. No name means the person's own region.
+        let n =
+            unsafe { GetLocaleInfoEx(std::ptr::null(), what, out.as_mut_ptr(), out.len() as i32) };
+        let text = from_wide(&out).to_string_lossy().into_owned();
+        // Not every font has the narrow spaces some regions use.
+        let plain = |c: char| if c.is_whitespace() { '\u{a0}' } else { c };
+        (n > 0).then(|| text.chars().next().map(plain)).flatten()
+    };
+    (ask(LOCALE_SDECIMAL).unwrap_or('.'), ask(LOCALE_STHOUSAND))
+}
+
 pub fn fonts_folder() -> Option<PathBuf> {
     known_folder(&FOLDERID_Fonts)
 }

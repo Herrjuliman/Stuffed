@@ -25,4 +25,10 @@ jobs:
         run: |
           Copy-Item target\release\stuffed.exe .
           (Get-FileHash stuffed.exe -Algorithm SHA256).Hash.ToLower() + "  stuffed.exe" | Out-File stuffed.exe.sha256 -Encoding ascii
-          gh release create $env:GITHUB_REF_NAME stuffed.exe stuffed.exe.sha256 --generate-notes
+          # The part of the changelog about this version.
+          $version = $env:GITHUB_REF_NAME.TrimStart("v")
+          $all = Get-Content CHANGELOG.md -Raw
+          $found = [regex]::Match($all, "(?ms)^## $([regex]::Escape($version))\s*?\n(.*?)(?=^## |\z)")
+          if (-not $found.Success) { throw "CHANGELOG.md says nothing about $version" }
+          $found.Groups[1].Value.Trim() | Out-File notes.md -Encoding utf8
+          gh release create $env:GITHUB_REF_NAME stuffed.exe stuffed.exe.sha256 --title "Stuffed $version" --notes-file notes.md

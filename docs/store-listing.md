@@ -15,7 +15,7 @@ Junk that apps make again by themselves is listed and ready to go. Untick what y
 to keep and press Delete. Move it to the Recycle Bin, where a mistake is easy to undo, or
 delete it forever and get the space back right away.
 
-One file of about 5 MB. No installer, no account, no ads, nothing running in the
+One file of under 5 MB. No installer, no account, no ads, nothing running in the
 background, and nothing sent from your PC. Open source.
 
 **Needs:** Windows 10 or 11, 64-bit

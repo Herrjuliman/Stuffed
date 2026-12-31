@@ -41,40 +41,43 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
 
-/// Uses the font Windows itself uses, and the built-in one if it isn't there.
-fn fonts(ctx: &egui::Context) {
+/// Uses the fonts that come with Windows, so none have to be packed into Stuffed.
+/// Returns false if there are none.
+fn fonts(ctx: &egui::Context) -> bool {
     let mut f = egui::FontDefinitions::default();
-    let mut heavy = f.families[&FontFamily::Proportional].clone();
     #[cfg(windows)]
-    if let Some(dir) = crate::win::fonts_folder() {
-        let mut add = |file: &str, name: &str| {
-            let Ok(bytes) = std::fs::read(dir.join(file)) else {
-                return false;
-            };
-            let data = egui::FontData::from_owned(bytes);
-            f.font_data.insert(name.into(), Arc::new(data));
-            true
+    {
+        let dir = crate::win::fonts_folder().unwrap_or_default();
+        let mut add = |name: &str, files: &[&str]| {
+            let bytes = files.iter().find_map(|f| std::fs::read(dir.join(f)).ok())?;
+            let data = Arc::new(egui::FontData::from_owned(bytes));
+            f.font_data.insert(name.into(), data);
+            Some(name.to_owned())
         };
-        let (has_normal, has_heavy) = (add("segoeui.ttf", "normal"), add("seguisb.ttf", "heavy"));
-        if has_normal {
-            heavy.insert(0, "normal".into());
-            if let Some(list) = f.families.get_mut(&FontFamily::Proportional) {
-                list.insert(0, "normal".into());
-            }
+        let heavy = add("heavy", &["seguisb.ttf", "segoeuib.ttf", "arialbd.ttf"]);
+        let normal = add("normal", &["segoeui.ttf", "arial.ttf", "tahoma.ttf"]);
+        // Signs and emoji in file names.
+        let signs = add("signs", &["seguisym.ttf"]);
+        let list: Vec<String> = normal.into_iter().chain(signs).collect();
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            f.families.insert(family, list.clone());
         }
-        if has_heavy {
-            heavy.insert(0, "heavy".into());
-        }
+        let list = heavy.into_iter().chain(list).collect();
+        f.families.insert(FontFamily::Name("bold".into()), list);
     }
-    f.families.insert(FontFamily::Name("bold".into()), {
-        heavy.dedup();
-        heavy
-    });
+    #[cfg(not(windows))]
+    {
+        let list = f.families[&FontFamily::Proportional].clone();
+        f.families.insert(FontFamily::Name("bold".into()), list);
+    }
+    let any = !f.font_data.is_empty();
     ctx.set_fonts(f);
+    any
 }
 
-pub fn style(ctx: &egui::Context) {
-    fonts(ctx);
+/// Returns false if there are no fonts to write with.
+pub fn style(ctx: &egui::Context) -> bool {
+    let any = fonts(ctx);
     ctx.set_theme(egui::Theme::Dark);
     ctx.style_mut_of(egui::Theme::Dark, |s| {
         // Otherwise a click on a word selects text instead of doing something.
@@ -122,6 +125,7 @@ pub fn style(ctx: &egui::Context) {
         s.spacing.scroll = egui::style::ScrollStyle::solid();
         s.spacing.scroll.bar_width = 6.0;
     });
+    any
 }
 
 pub fn card(ui: &mut Ui, margin: Margin, add: impl FnOnce(&mut Ui)) {

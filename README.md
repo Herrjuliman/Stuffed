@@ -15,7 +15,10 @@ plain English what is taking the space, and lets you delete the junk with one bu
   browser caches, crash reports and more. Untick what you want to keep, then delete.
 - **What's using space** shows every folder by size, with a short explanation and a
   label: safe to clean, be careful, yours, or leave alone.
-- **Biggest files** lists the 200 biggest files. You can delete your own from here.
+- **Biggest files** lists every file of 20 MB or more, with search. You can delete your
+  own from here.
+
+After you delete something, everything updates by itself.
 
 ## How it keeps your files safe
 
@@ -39,7 +42,7 @@ Recycle Bin.
 
 ## Light on your PC
 
-Stuffed is one file of about 5 MB. It installs nothing and saves no settings.
+Stuffed is one file of under 5 MB. It installs nothing and saves no settings.
 It scans with low priority on at most half your processor cores, and nothing runs
 after you close it. It has no network code. It doesn't need to run as administrator,
 so please don't.
@@ -60,6 +63,8 @@ with the checksum next to it, or build it yourself:
 ```
 cargo build --release
 ```
+
+See what is new in the [changelog](CHANGELOG.md).
 
 ## Help out
 
