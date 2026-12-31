@@ -235,6 +235,24 @@ pub fn open_recycle_bin() {
     explorer("shell:RecycleBinFolder");
 }
 
+/// Opens a web page in the person's own browser.
+pub fn open_page(url: &str) {
+    if !url.starts_with("https://") {
+        return;
+    }
+    let (open, url) = (wide("open".as_ref()), wide(url.as_ref()));
+    // SAFETY: both strings are zero-ended and outlive the call.
+    unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            open.as_ptr(),
+            url.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
 pub fn error_box(text: &str) {
     let t = wide(text.as_ref());
     let c = wide("Stuffed".as_ref());

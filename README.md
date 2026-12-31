@@ -51,7 +51,8 @@ so please don't.
 
 ## Get it
 
-Download `stuffed.exe` from Releases and open it. You need Windows 10 or 11, 64-bit.
+Download `stuffed.exe` from
+[Releases](https://github.com/Herrjuliman/stuffed/releases/latest) and open it. You need Windows 10 or 11, 64-bit.
 
 The file isn't signed yet, so Windows may warn you the first time. You can compare it
 with the checksum next to it, or build it yourself:

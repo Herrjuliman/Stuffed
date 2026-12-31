@@ -713,7 +713,13 @@ impl App {
             );
             let repo = env!("CARGO_PKG_REPOSITORY");
             if !repo.is_empty() {
-                ui.hyperlink_to("Check for updates", format!("{repo}/releases/latest"));
+                let link = ui
+                    .link("Check for updates")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if link.clicked() {
+                    #[cfg(windows)]
+                    crate::win::open_page(&format!("{repo}/releases/latest"));
+                }
             }
             ui.label(soft(concat!("Version ", env!("CARGO_PKG_VERSION"))).small());
         });
