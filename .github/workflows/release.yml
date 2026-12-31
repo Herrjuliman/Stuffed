@@ -1,0 +1,28 @@
+# Push a tag like v0.1.0 and this builds stuffed.exe and puts it under Releases.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Check that it starts
+        shell: pwsh
+        run: |
+          $p = Start-Process target\release\stuffed.exe -ArgumentList "--version" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { exit 1 }
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Copy-Item target\release\stuffed.exe .
+          (Get-FileHash stuffed.exe -Algorithm SHA256).Hash.ToLower() + "  stuffed.exe" | Out-File stuffed.exe.sha256 -Encoding ascii
+          gh release create $env:GITHUB_REF_NAME stuffed.exe stuffed.exe.sha256 --generate-notes

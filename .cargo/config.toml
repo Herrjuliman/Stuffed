@@ -1,0 +1,4 @@
+# The Windows file needs nothing installed, and only loads system libraries from
+# Windows itself, never from the folder it was downloaded to.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]
