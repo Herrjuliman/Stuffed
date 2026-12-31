@@ -2126,8 +2126,9 @@ mod tests {
     fn an_update_never_changes_an_open_question() {
         let mut w = Window::new("hold");
         w.add_file(&format!("{CACHE}/fresh"), 9000);
-        w.app.start_refresh();
+        // The question first, or the update could be done before it is asked.
         w.click("Delete");
+        w.app.start_refresh();
         std::thread::sleep(Duration::from_millis(300));
         for _ in 0..5 {
             w.frame(vec![]);
